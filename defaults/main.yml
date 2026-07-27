@@ -1,0 +1,79 @@
+---
+
+k0s_version: v1.34.1+k0s.1
+k0s_release_download_url: https://github.com/k0sproject/k0s/releases
+
+k0s_system_user: k0s
+k0s_system_group: k0s
+
+k0s_config_dir: /etc/k0s
+k0s_data_dir: /var/lib/k0s
+k0s_libexec_dir: /usr/libexec/k0s
+
+k0s_direct_download: false
+
+k0s_worker_on_controller: true
+k0s_no_taints: false
+
+k0s_force: false
+k0s_debug: false
+k0s_verbose: false
+
+k0s_cluster_nodes:
+  initial_controller: ""
+  controllers: []
+  workers: []
+
+k0s_extra_arguments:
+  controller: []
+    # - --enable-metrics-scraper
+
+k0s_token_expiry: "15m"
+
+k0s_artifacts_dir: "{{ inventory_dir }}/artifacts"
+
+k0s_config_overwrites: {}
+
+# k0s_config_arguments: []
+
+# Cilium related defaults
+cilium_require_worker: true          # Wait for at least one Ready worker node before installing Cilium
+cilium_allow_on_controller: true    # If true, add tolerations so operator can schedule on controller
+cilium_persistent_keepalive: "25s"   # WireGuard persistent keepalive value (string per chart schema)
+cilium_extra_set_args: []            # Additional --set arguments list, e.g. ["routingMode=native"]
+
+k0s_finalize_force_fetch_admin: false           # force re-fetch admin.conf even if kubeconfig exists
+k0s_finalize_trust_existing_kubeconfig: true    # if kubeconfig exists and force_fetch_admin is false, skip admin.conf fetch
+
+# List of ArgoCD Git repository secrets to deploy.
+# Each entry generates one argocd-git-repo-secret-{name}.yaml manifest.
+# Multiple applications can reference the same repo secret.
+#
+# Fields:
+#   name     – unique identifier, used in the secret metadata name
+#   url      – SSH/HTTPS Git URL of the repository
+#   ssh_key  – SSH private key (leave empty for public repos)
+argocd_git_repos: []
+# Example:
+# argocd_git_repos:
+#   - name: xbot-argocd
+#     url: ssh://git@git.x-web.cloud:222/xbot/argocd.git
+#     ssh_key: "{{ lookup('env', 'ARGOCD_GIT_SSH_KEY') | default('') }}"
+
+# List of ArgoCD Application manifests to deploy.
+# Each entry generates one argocd-applicationset-{name}.yaml manifest.
+# Multiple applications can point to the same repo_url.
+#
+# Fields:
+#   name             – ArgoCD Application name
+#   repo_url         – Git URL (must match one of the argocd_git_repos entries if using SSH)
+#   argocd_path      – path inside the repo that ArgoCD will track
+#   target_revision  – branch/tag/commit (default: HEAD)
+argocd_applications: []
+# Example:
+# argocd_applications:
+#   - name: xbot-apps
+#     repo_url: ssh://git@git.x-web.cloud:222/xbot/argocd.git
+#     argocd_path: App
+#     target_revision: HEAD
+

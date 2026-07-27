@@ -1,0 +1,27 @@
+---
+# VaultConnection pointing to the in-cluster Vault instance
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultConnection
+metadata:
+  name: vault-default
+  namespace: {{ item }}
+spec:
+  address: http://vault.vault.svc.cluster.local:8200
+  skipTLSVerify: true
+---
+# VaultAuth using the readvault Kubernetes role
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultAuth
+metadata:
+  name: vault-auth-readvault
+  namespace: {{ item }}
+spec:
+  vaultConnectionRef: vault-default
+  method: kubernetes
+  mount: k8s
+  kubernetes:
+    role: readvault
+    serviceAccount: default
+    audiences:
+      - vault
+

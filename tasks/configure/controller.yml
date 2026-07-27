@@ -1,0 +1,139 @@
+---
+
+- name: configure controllers
+  ansible.builtin.debug:
+    msg:
+      - "{{ k0s_cluster_nodes.controllers | join(', ') }}"
+
+- name: Check if k0scontroller service is already installed
+  become: true
+  ansible.builtin.stat:
+    path: /etc/systemd/system/k0scontroller.service
+  register: k0scontroller_service
+
+- name: register controller
+  when: not k0scontroller_service.stat.exists
+  block:
+    - name: ensure k0s binary is present on the initial controller
+      become: true
+      delegate_to: "{{ k0s_cluster_nodes.initial_controller }}"
+      block:
+        - name: stat k0s binary on initial controller
+          ansible.builtin.stat:
+            path: "{{ k0s_install_path }}/k0s"
+          register: ctrl_k0s_binary
+
+        - name: provision k0s binary on initial controller if missing
+          when: not ctrl_k0s_binary.stat.exists | default(false)
+          block:
+            - name: ensure install directory exists on initial controller
+              ansible.builtin.file:
+                path: "{{ k0s_install_path }}"
+                state: directory
+                mode: 0755
+
+            - name: download k0s binary on initial controller
+              ansible.builtin.get_url:
+                url: "{{ k0s_release_download_url }}/download/{{ k0s_version | urlencode }}/k0s-{{ k0s_version | urlencode }}-{{ system_architecture }}"
+                dest: "{{ k0s_install_path }}/k0s"
+                mode: 0755
+              register: ctrl_k0s_download
+              retries: 5
+              delay: 3
+              until: ctrl_k0s_download is succeeded
+
+            - name: apply cap_net_raw capability to controller k0s binary
+              community.general.capabilities:
+                path: "{{ k0s_install_path }}/k0s"
+                capability: cap_net_raw+ep
+                state: present
+              ignore_errors: true
+              when: not ansible_check_mode
+
+    - name: create controller join token
+      become: true
+      delegate_to: "{{ k0s_cluster_nodes.initial_controller }}"
+      ansible.builtin.shell: >
+        {{ k0s_install_path }}/k0s token create --role=controller
+        --expiry={{ k0s_token_expiry }}
+        --data-dir={{ k0s_data_dir }}
+      register: controller_join_token
+      changed_when: true
+
+    - name: fail when no token returned
+      ansible.builtin.fail:
+        msg: "missing token to join controllers"
+      when: controller_join_token.stdout | default('') | length == 0
+
+    - name: write the k0s token file on controller
+      ansible.builtin.copy:
+        dest: "{{ k0s_token_files.controller }}"
+        content: "{{ controller_join_token.stdout }}"
+        owner: root
+        group: root
+        mode: 0600
+
+    - name: Install k0s controller service
+      become: true
+      ansible.builtin.shell: >
+        {{ k0s_install_path }}/k0s install controller
+        --config {{ k0s_config_dir }}/k0s.yaml
+        --token-file {{ k0s_token_files.controller }}
+        --data-dir {{ k0s_data_dir }}
+        {% if k0s_worker_on_controller | bool %}--enable-worker{% endif %}
+        {% if k0s_no_taints | bool %}--no-taints{% endif %}
+        {{ (k0s_extra_arguments.controller | default([]) + k0s_extra_args | default([])) | join(' ') }}
+      register: k0s_install_result
+      changed_when: true
+
+    - name: k0s install output
+      ansible.builtin.debug:
+        msg: "{{ k0s_install_result.stdout }}"
+
+    - name: daemon-reload after install
+      become: true
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+  rescue:
+    - name: clean up token file on failure
+      ansible.builtin.file:
+        path: "{{ k0s_token_files.controller }}"
+        state: absent
+
+    - name: exit with fail
+      ansible.builtin.fail:
+        msg: "Error while joining controller!"
+
+- name: arm specific systemd drop-in
+  when:
+    - (ansible_facts.architecture is search("arm") and
+       ansible_facts.userspace_bits == "64" ) or
+      ansible_facts.architecture is search("aarch64")
+  block:
+    - name: create k0scontroller service drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/k0scontroller.service.d
+        state: directory
+        mode: 0750
+
+    - name: create overwrite.conf
+      ansible.builtin.template:
+        src: init/aarch64/systemd/overwrite.conf.j2
+        dest: /etc/systemd/system/k0scontroller.service.d/overwrite.conf
+        mode: 0644
+      notify:
+        - daemon-reload
+
+- name: flush handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: start k0s controller
+  become: true
+  ansible.builtin.service:
+    name: k0scontroller
+    state: started
+    enabled: true
+  register: k0scontroller_started
+  notify:
+    - wait for k8s apiserver

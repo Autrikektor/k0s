@@ -1,0 +1,55 @@
+---
+# Task для настройки Vault Kubernetes интеграции
+- name: Create Vault Kubernetes Auth RBAC
+  kubernetes.core.k8s:
+    kubeconfig: "{{ k0s_artifacts_dir }}/k0s-kubeconfig.yml"
+    state: present
+    definition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: vault-auth-delegator
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: system:auth-delegator
+      subjects:
+        - kind: ServiceAccount
+          name: vault
+          namespace: vault
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+  tags:
+    - vault
+    - vault-k8s-auth
+
+- name: Wait for Vault pods to be ready
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ k0s_artifacts_dir }}/k0s-kubeconfig.yml"
+    kind: Pod
+    namespace: vault
+    label_selectors:
+      - app.kubernetes.io/name=vault
+  register: vault_pods
+  until: vault_pods.resources | length > 0 and (vault_pods.resources | selectattr('status.phase', 'equalto', 'Running') | list | length) == (vault_pods.resources | length)
+  retries: 30
+  delay: 10
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+  tags:
+    - vault
+    - vault-k8s-auth
+
+- name: Display Vault setup instructions
+  ansible.builtin.debug:
+    msg:
+      - "Vault has been deployed with Kubernetes auth integration configured!"
+      - ""
+      - "Next steps:"
+      - "1. Initialize Vault: kubectl exec -n vault vault-0 -- vault operator init"
+      - "2. Unseal all Vault pods with the unseal keys"
+      - "3. Enable secrets engine: kubectl exec -n vault vault-0 -- vault secrets enable -path=secret kv-v2"
+      - ""
+      - "See VAULT_QUICKSTART.md for detailed instructions"
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+  tags:
+    - vault
+

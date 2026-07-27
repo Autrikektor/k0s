@@ -1,0 +1,84 @@
+---
+# Deploy custom manifests to k0s auto-apply directory
+
+- name: Ensure k0s manifests directory exists
+  ansible.builtin.file:
+    path: "{{ k0s_data_dir }}/manifests"
+    state: directory
+    owner: "{{ k0s_system_user }}"
+    group: "{{ k0s_system_group }}"
+    mode: 0755
+
+- name: Ensure k0s manifests directory exists
+  ansible.builtin.file:
+    path: "{{ k0s_data_dir }}/manifests/argocd"
+    state: directory
+    owner: "{{ k0s_system_user }}"
+    group: "{{ k0s_system_group }}"
+    mode: 0755
+
+- name: Deploy Argo CD Git repository secret manifest
+  ansible.builtin.template:
+    src: manifests/argocd-git-repo-secret.yml.j2
+    dest: "{{ k0s_data_dir }}/manifests/argocd/argocd-git-repo-secret-{{ item.name }}.yaml"
+    owner: "{{ k0s_system_user }}"
+    group: "{{ k0s_system_group }}"
+    mode: 0644
+  loop: "{{ argocd_git_repos }}"
+  when:
+    - argocd_git_repos | length > 0
+    - item.ssh_key is defined
+    - item.ssh_key | length > 0
+
+- name: Deploy Argo CD ApplicationSet manifest
+  ansible.builtin.template:
+    src: manifests/argocd-applicationset.yml.j2
+    dest: "{{ k0s_data_dir }}/manifests/argocd/argocd-applicationset-{{ item.name }}.yaml"
+    owner: "{{ k0s_system_user }}"
+    group: "{{ k0s_system_group }}"
+    mode: 0644
+  loop: "{{ argocd_applications }}"
+  when: argocd_applications | length > 0
+
+- name: Ensure cert-manager manifests directory exists
+  ansible.builtin.file:
+    path: "{{ k0s_data_dir }}/manifests/cert-manager"
+    state: directory
+    owner: "{{ k0s_system_user }}"
+    group: "{{ k0s_system_group }}"
+    mode: 0755
+
+- name: Deploy cert-manager ClusterIssuer manifest
+  ansible.builtin.template:
+    src: manifests/cert-manager-cluster-issuer.yml.j2
+    dest: "{{ k0s_data_dir }}/manifests/cert-manager/cluster-issuer.yaml"
+    owner: "{{ k0s_system_user }}"
+    group: "{{ k0s_system_group }}"
+    mode: 0644
+
+- name: Ensure vault manifests directories exist
+  ansible.builtin.file:
+    path: "{{ k0s_data_dir }}/manifests/vault/{{ item }}"
+    state: directory
+    owner: "{{ k0s_system_user }}"
+    group: "{{ k0s_system_group }}"
+    mode: 0755
+  loop: "{{ vault_vaultauth_namespaces | default(['xbot']) }}"
+
+- name: Deploy VaultConnection and VaultAuth manifests per namespace
+  ansible.builtin.template:
+    src: manifests/vault-auth.yml.j2
+    dest: "{{ k0s_data_dir }}/manifests/vault/{{ item }}/vault-auth.yaml"
+    owner: "{{ k0s_system_user }}"
+    group: "{{ k0s_system_group }}"
+    mode: 0644
+  loop: "{{ vault_vaultauth_namespaces | default(['xbot']) }}"
+
+- name: Display manifests deployment summary
+  ansible.builtin.debug:
+    msg:
+      - "Custom manifests deployed to {{ k0s_data_dir }}/manifests/"
+      - "k0s will auto-apply these manifests on startup"
+      - "ArgoCD repo secrets deployed: {{ argocd_git_repos | map(attribute='name') | list }}"
+      - "ArgoCD applications deployed: {{ argocd_applications | map(attribute='name') | list }}"
+

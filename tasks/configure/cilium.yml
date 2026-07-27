@@ -1,0 +1,140 @@
+---
+# Установка Cilium CNI перед другими компонентами
+
+# Установка Cilium CLI на мастер ноду
+- name: Check if Cilium CLI is already installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/cilium
+  register: cilium_cli_stat
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+
+- name: Install Cilium CLI
+  when:
+    - k0s_cluster_nodes.initial_controller == inventory_hostname
+    - not cilium_cli_stat.stat.exists
+  block:
+    - name: Download Cilium CLI
+      ansible.builtin.get_url:
+        url: "https://github.com/cilium/cilium-cli/releases/download/v0.16.19/cilium-linux-amd64.tar.gz"
+        dest: "/tmp/cilium-cli.tar.gz"
+        mode: '0644'
+
+    - name: Extract Cilium CLI
+      ansible.builtin.unarchive:
+        src: "/tmp/cilium-cli.tar.gz"
+        dest: "/tmp"
+        remote_src: yes
+
+    - name: Move Cilium CLI to /usr/local/bin
+      ansible.builtin.copy:
+        src: "/tmp/cilium"
+        dest: "/usr/local/bin/cilium"
+        mode: '0755'
+        remote_src: yes
+
+    - name: Clean up temporary files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /tmp/cilium-cli.tar.gz
+        - /tmp/cilium
+
+- name: Wait for kube-apiserver to be ready
+  ansible.builtin.wait_for:
+    host: "{{ ansible_default_ipv4.address }}"
+    port: 6443
+    timeout: 300
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+
+- name: Ensure k0s binary exists
+  ansible.builtin.stat:
+    path: /usr/local/bin/k0s
+  register: k0s_binary
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+
+- name: Fail if k0s binary missing (needed for k0s kubectl)
+  ansible.builtin.fail:
+    msg: "k0s binary not found at /usr/local/bin/k0s"
+  when:
+    - k0s_cluster_nodes.initial_controller == inventory_hostname
+    - not k0s_binary.stat.exists
+
+- name: Define kubectl command via k0s wrapper
+  ansible.builtin.set_fact:
+    kubectl_cmd: "{{ k0s_install_path }}/k0s kubectl"
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+
+- name: Check if Cilium is already installed
+  ansible.builtin.shell:
+    cmd: "{{ kubectl_cmd }} get daemonset cilium -n kube-system --kubeconfig={{ k0s_data_dir }}/pki/admin.conf"
+  register: cilium_check
+  failed_when: false
+  changed_when: false
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+
+- name: Install Cilium via Cilium CLI
+  when:
+    - k0s_cluster_nodes.initial_controller == inventory_hostname
+    - cilium_check.rc != 0
+  block:
+    - name: Install Cilium using cilium CLI
+      ansible.builtin.command:
+        cmd: >
+          /usr/local/bin/cilium install
+          --set kubeProxyReplacement=true
+          --set k8sServiceHost={{ hostvars[k0s_cluster_nodes.initial_controller].ansible_default_ipv4.address }}
+          --set k8sServicePort=6443
+          --set encryption.enabled=true
+          --set encryption.type=wireguard
+          --set encryption.wireguard.persistentKeepalive="{{ cilium_persistent_keepalive }}"
+          --set hubble.enabled=true
+          --set hubble.relay.enabled=true
+          --set hubble.ui.enabled=true
+          --set ipam.mode=kubernetes
+          --set operator.replicas=1
+          --set l7Proxy=true
+          {% if cilium_allow_on_controller %}--set operator.tolerations[0].operator=Exists --set operator.tolerations[0].effect=NoSchedule{% endif %}
+          {% for arg in cilium_extra_set_args %} --set {{ arg }}{% endfor %}
+      environment:
+        KUBECONFIG: "{{ k0s_data_dir }}/pki/admin.conf"
+      register: cilium_install
+
+    - name: Display Cilium installation output
+      ansible.builtin.debug:
+        var: cilium_install.stdout_lines
+
+- name: Wait for Cilium DaemonSet object to appear
+  ansible.builtin.shell:
+    cmd: |
+      {{ kubectl_cmd }} get daemonset cilium -n kube-system --kubeconfig={{ k0s_data_dir }}/pki/admin.conf -o jsonpath='{.status.desiredNumberScheduled}' || echo "NOTFOUND"
+  register: cilium_ds_status
+  until: cilium_ds_status.stdout != 'NOTFOUND'
+  retries: 30
+  delay: 10
+  changed_when: false
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+
+- name: Wait until all Cilium pods are Ready (only if desired > 0)
+  ansible.builtin.shell:
+    cmd: |
+      ready=$({{ kubectl_cmd }} get daemonset cilium -n kube-system --kubeconfig={{ k0s_data_dir }}/pki/admin.conf -o jsonpath='{.status.numberReady}' || echo 0)
+      desired=$({{ kubectl_cmd }} get daemonset cilium -n kube-system --kubeconfig={{ k0s_data_dir }}/pki/admin.conf -o jsonpath='{.status.desiredNumberScheduled}' || echo 0)
+      echo "$ready/$desired"
+  register: cilium_ready_status
+  until: >-
+    (cilium_ready_status.stdout.split('/')[1] | int) == 0 or
+    (cilium_ready_status.stdout.split('/')[0] | int) == (cilium_ready_status.stdout.split('/')[1] | int)
+  retries: 30
+  delay: 10
+  changed_when: false
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname
+
+- name: Display Cilium installation status
+  ansible.builtin.debug:
+    msg:
+      - "✅ Cilium installed before workers join"
+      - "Cilium pods ready: {{ cilium_ready_status.stdout if cilium_ready_status is defined else '0/0' }}"
+      - "If desired=0, workers not yet present; Cilium will schedule when nodes join."
+      - "Check status: {{ kubectl_cmd }} get ds cilium -n kube-system"
+  when: k0s_cluster_nodes.initial_controller == inventory_hostname

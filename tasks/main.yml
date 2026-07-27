@@ -1,0 +1,102 @@
+---
+
+- name: prepare
+  ansible.builtin.import_tasks: prepare.yml
+  tags:
+    - k0s_prepare
+    - k0s_reset
+    - k0s_download
+    - k0s_install
+    - k0s_configure
+
+- name: download binary
+  ansible.builtin.import_tasks: download.yml
+  tags:
+    - k0s_download
+    - k0s_install
+
+- name: install
+  ansible.builtin.import_tasks: install.yml
+  tags:
+    - k0s_download
+    - k0s_install
+
+- name: configure k0s
+  ansible.builtin.import_tasks: configure/main.yml
+  tags:
+    - k0s_configure
+
+- name: configure initial cluster k0s controller
+  ansible.builtin.import_tasks: configure/initial_controller.yml
+  when:
+    - inventory_hostname == k0s_cluster_nodes.initial_controller or
+      ansible_hostname == k0s_cluster_nodes.initial_controller or
+      ansible_fqdn == k0s_cluster_nodes.initial_controller
+  tags:
+    - k0s_initial_controller
+
+- name: configure k0s controller
+  ansible.builtin.import_tasks: configure/controller.yml
+  when:
+    - k0s_cluster_nodes.controllers | count > 0
+    - inventory_hostname in k0s_cluster_nodes.controllers or
+      ansible_hostname in k0s_cluster_nodes.controllers or
+      ansible_fqdn in k0s_cluster_nodes.controllers
+  tags:
+    - k0s_controller
+
+- name: configure k0s worker
+  ansible.builtin.import_tasks: configure/worker.yml
+  when:
+    - k0s_cluster_nodes.workers | count > 0
+    - inventory_hostname in k0s_cluster_nodes.workers or
+      ansible_hostname in k0s_cluster_nodes.workers or
+      ansible_fqdn in k0s_cluster_nodes.workers
+  tags:
+    - k0s_worker
+
+- name: service
+  ansible.builtin.import_tasks: service.yml
+  tags:
+    - k0s_service
+
+- name: create facts
+  ansible.builtin.import_tasks: facts.yml
+  tags:
+    - k0s_initial_controller
+
+- name: install cilium cni
+  ansible.builtin.import_tasks: configure/cilium.yml
+  tags:
+    - k0s_cilium
+    - k0s_initial_controller
+
+- name: deploy custom manifests
+  ansible.builtin.import_tasks: manifests.yml
+  when:
+    - inventory_hostname == k0s_cluster_nodes.initial_controller or
+      ansible_hostname == k0s_cluster_nodes.initial_controller or
+      ansible_fqdn == k0s_cluster_nodes.initial_controller or
+      ansible_host == k0s_cluster_nodes.initial_controller
+  tags:
+    - k0s_manifests
+    - k0s_initial_controller
+
+- name: finalize
+  tags:
+    - k0s_finalize
+  block:
+    - name: run finalize
+      ansible.builtin.import_tasks: finalize.yml
+      when:
+        - inventory_hostname == k0s_cluster_nodes.initial_controller or
+          ansible_hostname == k0s_cluster_nodes.initial_controller or
+          ansible_fqdn == k0s_cluster_nodes.initial_controller
+
+    - name: print kubeconfig command
+      ansible.builtin.debug:
+        msg: "To use Cluster: 'export KUBECONFIG={{ k0s_artifacts_dir }}/k0s-kubeconfig.yml'"
+      run_once: true
+      #tags:
+      #  - k0s_finalize
+...

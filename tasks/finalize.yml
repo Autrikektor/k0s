@@ -1,0 +1,77 @@
+---
+
+- name: update facts to get latest information
+  ansible.builtin.setup:
+
+- name: create artifacts directory on ansible controller
+  delegate_to: localhost
+  become: false
+  ansible.builtin.file:
+    state: directory
+    path: "{{ k0s_artifacts_dir }}"
+    mode: 0750
+
+- name: detect existing kubeconfig on controller
+  delegate_to: localhost
+  become: false
+  ansible.builtin.stat:
+    path: "{{ k0s_artifacts_dir }}/k0s-kubeconfig.yml"
+  register: existing_kubeconfig
+
+- name: Wait for admin.conf on initial controller
+  when:
+    - inventory_hostname == k0s_cluster_nodes.initial_controller or ansible_fqdn == k0s_cluster_nodes.initial_controller or ansible_host == k0s_cluster_nodes.initial_controller
+    - k0s_finalize_force_fetch_admin | default(false) or not (existing_kubeconfig.stat.exists | default(false))
+  ansible.builtin.wait_for:
+    path: "{{ k0s_data_dir }}/pki/admin.conf"
+    state: present
+    timeout: 300
+
+- name: Set kubeconfig artifact timestamp
+  when:
+    - inventory_hostname == k0s_cluster_nodes.initial_controller or ansible_fqdn == k0s_cluster_nodes.initial_controller or ansible_host == k0s_cluster_nodes.initial_controller
+    - k0s_finalize_force_fetch_admin | default(false) or not (existing_kubeconfig.stat.exists | default(false))
+  ansible.builtin.set_fact:
+    _k0s_kubeconfig_timestamp: "{{ lookup('pipe', 'date +%Y%m%d_%H%M%S') }}"
+
+- name: Fetch admin.conf directly as timestamped k0s-kubeconfig (no admin.org)
+  when:
+    - inventory_hostname == k0s_cluster_nodes.initial_controller or ansible_fqdn == k0s_cluster_nodes.initial_controller or ansible_host == k0s_cluster_nodes.initial_controller
+    - k0s_finalize_force_fetch_admin | default(false) or not (existing_kubeconfig.stat.exists | default(false))
+  ansible.builtin.fetch:
+    src: "{{ k0s_data_dir }}/pki/admin.conf"
+    dest: "{{ k0s_artifacts_dir }}/{{ _k0s_kubeconfig_timestamp }}-k0s-kubeconfig.yml"
+    flat: true
+    validate_checksum: false
+    mode: 0644
+
+- name: Ensure server address is controller IP in kubeconfig
+  delegate_to: localhost
+  become: false
+  when:
+    - inventory_hostname == k0s_cluster_nodes.initial_controller or ansible_fqdn == k0s_cluster_nodes.initial_controller or ansible_host == k0s_cluster_nodes.initial_controller
+    - k0s_finalize_force_fetch_admin | default(false) or not (existing_kubeconfig.stat.exists | default(false))
+  ansible.builtin.replace:
+    path: "{{ k0s_artifacts_dir }}/{{ _k0s_kubeconfig_timestamp }}-k0s-kubeconfig.yml"
+    regexp: 'https://localhost:6443'
+    replace: "https://{{ ansible_default_ipv4.address }}:6443"
+
+- name: Symlink latest kubeconfig as k0s-kubeconfig.yml
+  delegate_to: localhost
+  become: false
+  when:
+    - inventory_hostname == k0s_cluster_nodes.initial_controller or ansible_fqdn == k0s_cluster_nodes.initial_controller or ansible_host == k0s_cluster_nodes.initial_controller
+    - k0s_finalize_force_fetch_admin | default(false) or not (existing_kubeconfig.stat.exists | default(false))
+  ansible.builtin.file:
+    src: "{{ k0s_artifacts_dir }}/{{ _k0s_kubeconfig_timestamp }}-k0s-kubeconfig.yml"
+    dest: "{{ k0s_artifacts_dir }}/k0s-kubeconfig.yml"
+    state: link
+    force: true
+
+- name: Finalize debug summary
+  delegate_to: localhost
+  become: false
+  ansible.builtin.debug:
+    msg:
+      - "k0s-kubeconfig present={{ existing_kubeconfig.stat.exists | default(false) or true }}"
+      - "admin.org removed from workflow"

@@ -1,0 +1,195 @@
+---
+
+- name: define worker predicate
+  ansible.builtin.set_fact:
+    is_worker: >-
+      {{ (k0s_cluster_nodes.workers | count > 0) and (
+         inventory_hostname in k0s_cluster_nodes.workers or
+         ansible_fqdn in k0s_cluster_nodes.workers or
+         ansible_hostname in k0s_cluster_nodes.workers) }}
+
+- name: configure workers
+  delegate_to: localhost
+  run_once: true
+  ansible.builtin.debug:
+    msg:
+      - "{{ k0s_cluster_nodes.workers | join(', ') }}"
+
+- name: Provision k0s binary if missing
+  become: true
+  block:
+    - name: Stat k0s binary
+      ansible.builtin.stat:
+        path: "{{ k0s_install_path }}/k0s"
+      register: worker_k0s_versioned
+
+    - name: Remove invalid k0s binary (too small — likely a bad download)
+      ansible.builtin.file:
+        path: "{{ k0s_install_path }}/k0s"
+        state: absent
+      when:
+        - worker_k0s_versioned.stat.exists
+        - worker_k0s_versioned.stat.size < 10000000
+
+    - name: Re-stat after cleanup
+      ansible.builtin.stat:
+        path: "{{ k0s_install_path }}/k0s"
+      register: worker_k0s_versioned
+
+    - name: Ensure install directory exists
+      ansible.builtin.file:
+        path: "{{ k0s_install_path }}"
+        state: directory
+        mode: 0755
+      when: not worker_k0s_versioned.stat.exists
+
+    - name: Download k0s binary
+      ansible.builtin.get_url:
+        url: "{{ k0s_release_download_url }}/download/{{ k0s_version | urlencode }}/k0s-{{ k0s_version | urlencode }}-{{ system_architecture }}"
+        dest: "{{ k0s_install_path }}/k0s"
+        mode: 0755
+      register: worker_k0s_download
+      retries: 5
+      delay: 3
+      until: worker_k0s_download is succeeded
+      when: not worker_k0s_versioned.stat.exists
+
+    - name: Re-stat k0s binary after download
+      ansible.builtin.stat:
+        path: "{{ k0s_install_path }}/k0s"
+      register: worker_k0s_after
+
+    - name: Apply cap_net_raw capability to k0s binary
+      community.general.capabilities:
+        path: "{{ k0s_install_path }}/k0s"
+        capability: cap_net_raw+ep
+        state: present
+      ignore_errors: true
+      when: not ansible_check_mode and worker_k0s_after.stat.exists
+
+- name: Fail early if k0s binary still missing on worker
+  ansible.builtin.fail:
+    msg: >-
+      k0s binary is still missing on worker {{ inventory_hostname }} after download attempt.
+      Checked {{ k0s_install_path }}/k0s. url={{ k0s_release_download_url }}/download/{{ k0s_version | urlencode }}/k0s-{{ k0s_version | urlencode }}-{{ system_architecture }}
+  when:
+    - is_worker
+    - not worker_k0s_after.stat.exists
+
+- name: Check if k0sworker service is already installed
+  become: true
+  ansible.builtin.stat:
+    path: /etc/systemd/system/k0sworker.service
+  register: k0sworker_service
+  when: is_worker
+
+- name: install worker
+  when:
+    - is_worker
+    - not k0sworker_service.stat.exists | default(false)
+  block:
+    - name: ensure k0s binary is present on the initial controller
+      become: true
+      delegate_to: "{{ k0s_cluster_nodes.initial_controller }}"
+      block:
+        - name: stat k0s binary on initial controller
+          ansible.builtin.stat:
+            path: "{{ k0s_install_path }}/k0s"
+          register: ctrl_k0s_binary
+
+        - name: provision k0s binary on initial controller if missing
+          when: not ctrl_k0s_binary.stat.exists | default(false)
+          block:
+            - name: ensure install directory exists on initial controller
+              ansible.builtin.file:
+                path: "{{ k0s_install_path }}"
+                state: directory
+                mode: 0755
+
+            - name: download k0s binary on initial controller
+              ansible.builtin.get_url:
+                url: "{{ k0s_release_download_url }}/download/{{ k0s_version | urlencode }}/k0s-{{ k0s_version | urlencode }}-{{ system_architecture }}"
+                dest: "{{ k0s_install_path }}/k0s"
+                mode: 0755
+              register: ctrl_k0s_download
+              retries: 5
+              delay: 3
+              until: ctrl_k0s_download is succeeded
+
+            - name: apply cap_net_raw capability to controller k0s binary
+              community.general.capabilities:
+                path: "{{ k0s_install_path }}/k0s"
+                capability: cap_net_raw+ep
+                state: present
+              ignore_errors: true
+              when: not ansible_check_mode
+
+    - name: create join token on initial controller
+      become: true
+      delegate_to: "{{ k0s_cluster_nodes.initial_controller }}"
+      ansible.builtin.shell: >
+        {{ k0s_install_path }}/k0s token create --role=worker
+        --expiry={{ k0s_token_expiry }}
+        --data-dir={{ k0s_data_dir }}
+      register: worker_join_token
+      changed_when: true
+
+    - name: fail when no token returned
+      ansible.builtin.fail:
+        msg: "missing token to join workers"
+      when: worker_join_token.stdout | default('') | length == 0
+
+    - name: write the k0s token file on worker instances
+      ansible.builtin.copy:
+        dest: "{{ k0s_token_files.worker }}"
+        content: "{{ worker_join_token.stdout }}"
+        owner: root
+        group: root
+        mode: 0600
+
+    - name: Install k0s worker service
+      become: true
+      ansible.builtin.shell: >
+        {{ k0s_install_path }}/k0s install worker
+        --token-file {{ k0s_token_files.worker }}
+        --data-dir {{ k0s_data_dir }}
+        {{ (k0s_extra_arguments.worker | default([]) + k0s_extra_args | default([])) | join(' ') }}
+      register: k0s_worker_install_result
+      changed_when: true
+
+    - name: k0s worker install output
+      ansible.builtin.debug:
+        msg: "{{ k0s_worker_install_result.stdout }}"
+
+    - name: daemon-reload after install
+      become: true
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+  rescue:
+    - name: clean up token file on failure
+      ansible.builtin.file:
+        path: "{{ k0s_token_files.worker }}"
+        state: absent
+
+    - name: exit with fail
+      ansible.builtin.fail:
+        msg: "Error while joining worker!"
+
+- name: start k0s worker
+  become: true
+  ansible.builtin.service:
+    name: k0sworker
+    state: started
+    enabled: true
+  register: k0sworker_started
+  when: is_worker
+  notify:
+    - wait for kublet on port 10250
+
+- name: Wait until the process is finished and status.sock was created
+  ansible.builtin.wait_for:
+    path: /run/k0s/status.sock
+    state: present
+    timeout: 120
+  when: is_worker

@@ -1,0 +1,87 @@
+---
+
+- name: get latest release
+  delegate_to: localhost
+  become: false
+  run_once: true
+  when:
+    - k0s_version == "latest"
+  block:
+    - name: get latest release
+      ansible.builtin.uri:
+        url: "https://api.github.com/repos/k0sproject/k0s/releases/latest"
+        method: GET
+        return_content: true
+        status_code: 200
+        body_format: json
+        validate_certs: false
+        user: "{{ lookup('env', 'GH_USER') | default(omit) }}"
+        password: "{{ lookup('env', 'GH_TOKEN') | default(omit) }}"
+      no_log: "{{ not lookup('env', 'ANSIBLE_DEBUG') | bool }}"
+      register: _latest_release
+      until: _latest_release.status == 200
+      retries: 5
+
+    - name: re-define k0s_version
+      ansible.builtin.set_fact:
+        k0s_version: "{{ _latest_release.json.tag_name }}"
+
+- name: define delegate instance for download handling
+  ansible.builtin.set_fact:
+    k0s_delegate_to: "{{ ansible_host }}"
+    k0s_local_tmp_directory: "{{
+        lookup('env', 'CUSTOM_LOCAL_TMP_DIRECTORY') |
+        default('/var/cache/ansible/k0s', true) }}/{{ k0s_main_version }}"
+  when:
+    - k0s_direct_download
+
+- name: create download directory
+  become: false
+  ansible.builtin.file:
+    path: "{{ k0s_local_tmp_directory }}"
+    state: directory
+    mode: 0750
+  when: k0s_direct_download
+
+- name: detect the downloaded k0s binary
+  become: false
+  ansible.builtin.stat:
+    path: "{{ k0s_local_tmp_directory }}/k0s"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _dowloaded_k0s
+  when: k0s_direct_download
+
+- name: download
+  when:
+    - k0s_direct_download
+    - _dowloaded_k0s.stat is defined
+    - not _dowloaded_k0s.stat.exists | default('false')
+  block:
+    - name: debug k0s download url
+      ansible.builtin.debug:
+        msg: "k0s download URL: {{ k0s_release_download_url }}/download/{{ k0s_version | urlencode }}/k0s-{{ k0s_version | urlencode }}-{{ system_architecture }}"
+
+    - name: download k0s binary to node (direct mode)
+      become: false
+      ansible.builtin.get_url:
+        url: "{{ k0s_release_download_url }}/download/{{ k0s_version | urlencode }}/k0s-{{ k0s_version | urlencode }}-{{ system_architecture }}"
+        dest: "{{ k0s_local_tmp_directory }}/k0s"
+        mode: 0750
+      register: _download_archive
+      until: _download_archive is succeeded
+      retries: 5
+      delay: 2
+      check_mode: false
+  rescue:
+    - name: remove partial download
+      become: false
+      ansible.builtin.file:
+        state: absent
+        path: "{{ k0s_local_tmp_directory }}/k0s"
+    - name: exit with fail
+      ansible.builtin.fail:
+        msg: "Failed direct download of k0s binary"
+
+...

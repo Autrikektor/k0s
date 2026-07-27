@@ -1,0 +1,37 @@
+---
+
+- name: daemon-reload
+  ansible.builtin.systemd:
+    daemon_reload: true
+    force: true
+  when:
+    - ansible_service_mgr == 'systemd'
+
+- name: restart k0s_controller
+  become: true
+  ansible.builtin.shell: |
+    systemctl restart k0scontroller || true
+  changed_when: false
+
+- name: restart k0s_worker
+  become: true
+  ansible.builtin.shell: |
+    systemctl restart k0sworker || true
+  changed_when: false
+
+- name: wait for k8s apiserver
+  ansible.builtin.wait_for:
+    host: localhost
+    port: 6443
+    delay: 15
+    timeout: 180
+  when:
+    - k0scontroller_started.changed or
+      not k0scontroller_started.state == "started"
+
+- name: wait for kublet on port 10250
+  ansible.builtin.wait_for:
+    host: localhost
+    port: 10250
+    delay: 15
+    timeout: 180
