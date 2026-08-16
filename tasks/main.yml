@@ -1,5 +1,11 @@
 ---
 
+- name: reboot node
+  ansible.builtin.import_tasks: reboot.yml
+  tags:
+    - k0s_reboot
+    - never
+
 - name: prepare
   ansible.builtin.import_tasks: prepare.yml
   tags:

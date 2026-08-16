@@ -34,6 +34,12 @@ k0s_artifacts_dir: "{{ inventory_dir }}/artifacts"
 
 k0s_config_overwrites: {}
 
+# Push the generated admin kubeconfig to Infisical after a fresh fetch.
+# When enabled, also requires infisical_kubeconfig_project_id,
+# infisical_kubeconfig_environment and infisical_kubeconfig_secret_key
+# (see group_vars) — set by the infisical-secrets role's "push" tasks.
+k0s_push_kubeconfig_to_infisical: false
+
 # k0s_config_arguments: []
 
 # Cilium related defaults

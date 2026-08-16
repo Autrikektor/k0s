@@ -68,6 +68,21 @@
     state: link
     force: true
 
+- name: Push kubeconfig to Infisical
+  when:
+    - k0s_push_kubeconfig_to_infisical | default(false)
+    - inventory_hostname == k0s_cluster_nodes.initial_controller or ansible_fqdn == k0s_cluster_nodes.initial_controller or ansible_host == k0s_cluster_nodes.initial_controller
+    - k0s_finalize_force_fetch_admin | default(false) or not (existing_kubeconfig.stat.exists | default(false))
+  ansible.builtin.include_role:
+    name: infisical-secrets
+    tasks_from: push
+  vars:
+    infisical_push_project_id: "{{ infisical_kubeconfig_project_id }}"
+    infisical_push_environment: "{{ infisical_kubeconfig_environment }}"
+    infisical_push_path: "{{ infisical_kubeconfig_path | default('/') }}"
+    infisical_push_secrets:
+      "{{ infisical_kubeconfig_secret_key }}": "{{ lookup('file', k0s_artifacts_dir + '/' + _k0s_kubeconfig_timestamp + '-k0s-kubeconfig.yml') }}"
+
 - name: Finalize debug summary
   delegate_to: localhost
   become: false

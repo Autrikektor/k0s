@@ -1,0 +1,11 @@
+---
+
+- name: reboot node and wait for it to come back online
+  become: true
+  ansible.builtin.reboot:
+    msg: "Reboot triggered by Ansible (k0s_reboot tag)"
+    reboot_timeout: 600
+    pre_reboot_delay: 5
+    post_reboot_delay: 15
+
+...
