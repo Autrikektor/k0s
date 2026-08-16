@@ -1,0 +1,30 @@
+---
+
+- name: define controller predicate
+  ansible.builtin.set_fact:
+    is_controller: >-
+      {{
+        inventory_hostname == k0s_cluster_nodes.initial_controller or
+        ansible_hostname == k0s_cluster_nodes.initial_controller or
+        ansible_fqdn == k0s_cluster_nodes.initial_controller or
+        inventory_hostname in k0s_cluster_nodes.controllers or
+        ansible_hostname in k0s_cluster_nodes.controllers or
+        ansible_fqdn in k0s_cluster_nodes.controllers
+      }}
+
+- name: restart k0scontroller service
+  become: true
+  ansible.builtin.systemd:
+    name: k0scontroller
+    state: restarted
+  when: is_controller
+
+- name: wait for k8s apiserver after controller restart
+  ansible.builtin.wait_for:
+    host: localhost
+    port: 6443
+    delay: 15
+    timeout: 180
+  when: is_controller
+
+...

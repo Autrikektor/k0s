@@ -6,6 +6,19 @@
     - k0s_reboot
     - never
 
+- name: restart k0s controllers
+  ansible.builtin.import_tasks: restart_controllers.yml
+  tags:
+    - k0s_restart_controllers
+    - k0s_restart_masters
+    - never
+
+- name: restart k0s workers
+  ansible.builtin.import_tasks: restart_workers.yml
+  tags:
+    - k0s_restart_workers
+    - never
+
 - name: prepare
   ansible.builtin.import_tasks: prepare.yml
   tags:

@@ -1,0 +1,26 @@
+---
+
+- name: define worker predicate
+  ansible.builtin.set_fact:
+    is_worker: >-
+      {{ (k0s_cluster_nodes.workers | count > 0) and (
+         inventory_hostname in k0s_cluster_nodes.workers or
+         ansible_fqdn in k0s_cluster_nodes.workers or
+         ansible_hostname in k0s_cluster_nodes.workers) }}
+
+- name: restart k0sworker service
+  become: true
+  ansible.builtin.systemd:
+    name: k0sworker
+    state: restarted
+  when: is_worker
+
+- name: wait for kubelet on port 10250 after worker restart
+  ansible.builtin.wait_for:
+    host: localhost
+    port: 10250
+    delay: 15
+    timeout: 180
+  when: is_worker
+
+...
